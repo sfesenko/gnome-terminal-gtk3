@@ -2711,6 +2711,17 @@ terminal_window_get_mdi_container (TerminalWindow *window)
   return GTK_WIDGET (priv->mdi_container);
 }
 
+static inline bool
+should_update_window_size (TerminalWindow *window)
+{
+  auto const priv = window->priv;
+  /* Don't adjust the size of maximized or tiled (snapped, half-maximized)
+   * windows: if we do, there will be ugly gaps of up to 1 character cell
+   * around otherwise tiled windows, and unnecessary SIGWINCHes when
+   * switching tabs. */
+  return !(priv->realized && window_state_is_snapped(priv->window_state));
+}
+
 void
 terminal_window_update_size (TerminalWindow *window)
 {
@@ -2718,14 +2729,8 @@ terminal_window_update_size (TerminalWindow *window)
   int grid_width, grid_height;
   int pixel_width, pixel_height;
 
-  if (priv->realized &&
-      window_state_is_snapped(priv->window_state))
-    {
-      /* Don't adjust the size of maximized or tiled (snapped, half-maximized)
-       * windows: if we do, there will be ugly gaps of up to 1 character cell
-       * around otherwise tiled windows. */
-      return;
-    }
+  if (!should_update_window_size(window))
+    return;
 
   if (!priv->active_screen)
     return;
@@ -2858,7 +2863,7 @@ mdi_screen_switched_cb (TerminalMdiContainer *container,
                          "[window %p] MDI: setting active tab to screen %p (old active screen %p)\n",
                          window, screen, priv->active_screen);
 
-  if (old_active_screen != nullptr && screen != nullptr) {
+  if (old_active_screen != nullptr && screen != nullptr && should_update_window_size(window)) {
     terminal_screen_get_size (old_active_screen, &old_grid_width, &old_grid_height);
 
     /* This is so that we maintain the same grid */
@@ -2880,9 +2885,10 @@ mdi_screen_switched_cb (TerminalMdiContainer *container,
   sync_screen_title (screen, nullptr, window);
 
   /* set size of window to current grid size */
-  _terminal_debug_print (TERMINAL_DEBUG_GEOMETRY,
-                         "[window %p] setting size after flipping notebook pages\n",
-                         window);
+  if (should_update_window_size(window))
+    _terminal_debug_print (TERMINAL_DEBUG_GEOMETRY,
+                           "[window %p] setting size after flipping notebook pages\n",
+                           window);
   terminal_window_update_size (window);
 
   terminal_window_update_tabs_actions_sensitivity (window);
