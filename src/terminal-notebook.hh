@@ -19,6 +19,7 @@
 #define TERMINAL_NOTEBOOK_H
 
 #include <gtk/gtk.h>
+#include <handy.h>
 
 G_BEGIN_DECLS
 
@@ -35,7 +36,7 @@ typedef struct _TerminalNotebookPrivate TerminalNotebookPrivate;
 
 struct _TerminalNotebook
 {
-  GtkNotebook parent_instance;
+  GtkBin parent_instance;
 
   /*< private >*/
   TerminalNotebookPrivate *priv;
@@ -43,19 +44,16 @@ struct _TerminalNotebook
 
 struct _TerminalNotebookClass
 {
-  GtkNotebookClass parent_class;
+  GtkBinClass parent_class;
 };
 
 GType terminal_notebook_get_type (void);
 
 GtkWidget *terminal_notebook_new (void);
 
-void terminal_notebook_set_tab_policy (TerminalNotebook *notebook,
-                                       GtkPolicyType policy);
-GtkPolicyType terminal_notebook_get_tab_policy (TerminalNotebook *notebook);
+HdyTabView *terminal_notebook_get_tab_view (TerminalNotebook *notebook);
 
-GtkWidget *terminal_notebook_get_action_box (TerminalNotebook *notebook,
-                                             GtkPackType pack_type);
+
 
 G_END_DECLS
 

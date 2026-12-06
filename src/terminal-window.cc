@@ -26,6 +26,7 @@
 #include <glib/gi18n.h>
 
 #include <gtk/gtk.h>
+#include <handy.h>
 #include <uuid.h>
 
 #include "terminal-app.hh"
@@ -55,6 +56,7 @@ struct _TerminalWindowPrivate
 
   GtkWidget *menubar;
   TerminalMdiContainer *mdi_container;
+  GtkWidget *tab_bar;
   GtkWidget *main_vbox;
   GtkWidget* ask_default_infobar;
   TerminalScreen *active_screen;
@@ -139,10 +141,19 @@ static gboolean terminal_window_delete_event (GtkWidget *widget,
                                               GdkEvent *event,
                                               gpointer data);
 
-static gboolean notebook_button_press_cb     (GtkWidget *notebook,
+static gboolean tab_bar_button_press_cb      (GtkWidget *widget,
                                               GdkEventButton *event,
                                               TerminalWindow *window);
-static gboolean notebook_popup_menu_cb       (GtkWidget *notebook,
+static gboolean tab_bar_popup_menu_cb        (GtkWidget *widget,
+                                              TerminalWindow *window);
+static void tab_bar_visibility_changed_cb     (GtkWidget *widget,
+                                              GParamSpec *pspec,
+                                              TerminalWindow *window);
+static void tab_policy_changed_cb             (GSettings *settings,
+                                              const char *key,
+                                              TerminalWindow *window);
+static void tab_position_changed_cb           (GSettings *settings,
+                                              const char *key,
                                               TerminalWindow *window);
 static void mdi_screen_switched_cb (TerminalMdiContainer *container,
                                     TerminalScreen *old_active_screen,
@@ -1408,51 +1419,6 @@ app_setting_notify_destroy_cb (GtkSettings *gtk_settings)
 
 /* utility functions */
 
-static int
-find_tab_num_at_pos (GtkNotebook *notebook,
-                     int screen_x, 
-                     int screen_y)
-{
-  GtkPositionType tab_pos;
-  int page_num = 0;
-  GtkNotebook *nb = GTK_NOTEBOOK (notebook);
-  GtkWidget *page;
-  GtkAllocation tab_allocation;
-
-  tab_pos = gtk_notebook_get_tab_pos (GTK_NOTEBOOK (notebook));
-
-  while ((page = gtk_notebook_get_nth_page (nb, page_num)))
-    {
-      GtkWidget *tab;
-      int max_x, max_y, x_root, y_root;
-
-      tab = gtk_notebook_get_tab_label (nb, page);
-      g_return_val_if_fail (tab != nullptr, -1);
-
-      if (!gtk_widget_get_mapped (GTK_WIDGET (tab)))
-        {
-          page_num++;
-          continue;
-        }
-
-      gdk_window_get_origin (gtk_widget_get_window (tab), &x_root, &y_root);
-
-      gtk_widget_get_allocation (tab, &tab_allocation);
-      max_x = x_root + tab_allocation.x + tab_allocation.width;
-      max_y = y_root + tab_allocation.y + tab_allocation.height;
-
-      if ((tab_pos == GTK_POS_TOP || tab_pos == GTK_POS_BOTTOM) && screen_x <= max_x)
-        return page_num;
-
-      if ((tab_pos == GTK_POS_LEFT || tab_pos == GTK_POS_RIGHT) && screen_y <= max_y)
-        return page_num;
-
-      page_num++;
-    }
-
-  return -1;
-}
-
 static void
 terminal_window_update_set_profile_menu_active_profile (TerminalWindow *window)
 {
@@ -1650,8 +1616,8 @@ terminal_window_update_tabs_actions_sensitivity (TerminalWindow *window)
   g_simple_action_set_enabled (lookup_action (window, "tab-detach"), not_only);
 }
 
-static GtkNotebook *
-handle_tab_droped_on_desktop (GtkNotebook *source_notebook,
+static HdyTabView *
+handle_tab_droped_on_desktop (HdyTabView *source_notebook,
                               GtkWidget   *container,
                               gint         x,
                               gint         y,
@@ -1668,7 +1634,7 @@ handle_tab_droped_on_desktop (GtkNotebook *source_notebook,
   new_priv = new_window->priv;
   new_priv->present_on_insert = TRUE;
 
-  return GTK_NOTEBOOK (new_priv->mdi_container);
+  return terminal_notebook_get_tab_view (TERMINAL_NOTEBOOK (new_priv->mdi_container));
 }
 
 /* Terminal screen popup menu handling */
@@ -1711,6 +1677,8 @@ screen_show_popup_menu_cb (TerminalScreen *screen,
     return;
 
   remove_popup_info (window);
+
+  priv->tab_bar = nullptr;
   priv->popup_info = terminal_screen_popup_info_ref (info);
 
   gs_unref_object GMenu *menu = g_menu_new ();
@@ -1917,34 +1885,6 @@ notebook_update_tabs_menu_cb (GtkMenuButton *button,
 
   /* Need this so the menu is positioned correctly */
   gtk_widget_set_halign (GTK_WIDGET (gtk_menu_button_get_popup (button)), GTK_ALIGN_END);
-}
-
-static void
-terminal_window_fill_notebook_action_box (TerminalWindow *window,
-                                          gboolean add_new_tab_button)
-{
-  TerminalWindowPrivate *priv = window->priv;
-  GtkWidget *box, *new_tab_button, *tabs_menu_button;
-
-  box = terminal_notebook_get_action_box (TERMINAL_NOTEBOOK (priv->mdi_container), GTK_PACK_END);
-
-  /* Create the NewTerminal button */
-  if (add_new_tab_button)
-    {
-      new_tab_button = terminal_icon_button_new ("tab-new-symbolic");
-      gtk_actionable_set_action_name (GTK_ACTIONABLE (new_tab_button), "win.new-terminal");
-      gtk_actionable_set_action_target (GTK_ACTIONABLE (new_tab_button), "(ss)", "tab", "current");
-      gtk_box_pack_start (GTK_BOX (box), new_tab_button, FALSE, FALSE, 0);
-      gtk_widget_show (new_tab_button);
-    }
-
-  /* Create Tabs menu button */
-  tabs_menu_button = terminal_menu_button_new ();
-  g_signal_connect (tabs_menu_button, "update-menu",
-                    G_CALLBACK (notebook_update_tabs_menu_cb), window);
-  gtk_box_pack_start (GTK_BOX (box), tabs_menu_button, FALSE, FALSE, 0);
-  gtk_menu_button_set_align_widget (GTK_MENU_BUTTON (tabs_menu_button), box);
-  gtk_widget_show (tabs_menu_button);
 }
 
 static void
@@ -2232,18 +2172,11 @@ terminal_window_init (TerminalWindow *window)
   g_signal_connect_after (priv->mdi_container, "screens-reordered",
                           G_CALLBACK (mdi_screens_reordered_cb), window);
 
-  g_signal_connect_swapped (priv->mdi_container, "notify::tab-pos",
-                            G_CALLBACK (terminal_window_update_geometry), window);
-  g_signal_connect_swapped (priv->mdi_container, "notify::show-tabs",
-                            G_CALLBACK (terminal_window_update_geometry), window);
+  /* tab-pos/show-tabs notifies no longer exist on TerminalNotebook */
 
-  /* FIXME hack hack! */
-  if (GTK_IS_NOTEBOOK (priv->mdi_container)) {
-    g_signal_connect (priv->mdi_container, "button-press-event",
-                      G_CALLBACK (notebook_button_press_cb), window);
-    g_signal_connect (priv->mdi_container, "popup-menu",
-                      G_CALLBACK (notebook_popup_menu_cb), window);
-    g_signal_connect (priv->mdi_container, "create-window",
+  {
+    HdyTabView *tv = terminal_notebook_get_tab_view (TERMINAL_NOTEBOOK (priv->mdi_container));
+    g_signal_connect (tv, "create-window",
                       G_CALLBACK (handle_tab_droped_on_desktop), window);
   }
 
@@ -2333,7 +2266,68 @@ terminal_window_init (TerminalWindow *window)
   g_signal_connect (app, "clipboard-targets-changed",
                     G_CALLBACK (clipboard_targets_changed_cb), window);
 
-  terminal_window_fill_notebook_action_box (window, !use_headerbar);
+  {
+    GtkWidget *tabs_menu_button = terminal_menu_button_new ();
+    g_signal_connect (tabs_menu_button, "update-menu",
+                      G_CALLBACK (notebook_update_tabs_menu_cb), window);
+
+    gtk_widget_show (tabs_menu_button);
+
+    priv->tab_bar = GTK_WIDGET (hdy_tab_bar_new ());
+    hdy_tab_bar_set_view (HDY_TAB_BAR (priv->tab_bar),
+                          terminal_notebook_get_tab_view (TERMINAL_NOTEBOOK (priv->mdi_container)));
+    {
+      GSettings *gs = terminal_app_get_global_settings (app);
+      int policy = g_settings_get_enum (gs, TERMINAL_SETTING_TAB_POLICY_KEY);
+      hdy_tab_bar_set_autohide (HDY_TAB_BAR (priv->tab_bar), policy == 1 /* automatic */);
+      gtk_widget_set_visible (priv->tab_bar, policy != 2 /* never */);
+    }
+
+    GtkWidget *action_box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
+
+    /* The headerbar already has its own new-tab button; only add one here
+     * when there is no headerbar. */
+    if (!use_headerbar) {
+      GtkWidget *new_tab_button = terminal_icon_button_new ("tab-new-symbolic");
+      gtk_actionable_set_action_name (GTK_ACTIONABLE (new_tab_button), "win.new-terminal");
+      gtk_actionable_set_action_target (GTK_ACTIONABLE (new_tab_button), "(ss)", "tab", "current");
+      gtk_box_pack_start (GTK_BOX (action_box), new_tab_button, FALSE, FALSE, 0);
+      gtk_widget_show (new_tab_button);
+    }
+
+    gtk_box_pack_start (GTK_BOX (action_box), tabs_menu_button, FALSE, FALSE, 0);
+    gtk_menu_button_set_align_widget (GTK_MENU_BUTTON (tabs_menu_button), action_box);
+    gtk_widget_show (action_box);
+
+    hdy_tab_bar_set_end_action_widget (HDY_TAB_BAR (priv->tab_bar), action_box);
+
+    if (use_headerbar) {
+      GtkWidget *hb = gtk_window_get_titlebar (GTK_WINDOW (window));
+      gtk_header_bar_set_custom_title (GTK_HEADER_BAR (hb), priv->tab_bar);
+    } else {
+      GSettings *gs = terminal_app_get_global_settings (app);
+      int position = g_settings_get_enum (gs, TERMINAL_SETTING_TAB_POSITION_KEY);
+      if (position == 3 /* bottom */)
+        gtk_box_pack_end (GTK_BOX (priv->main_vbox), priv->tab_bar, FALSE, FALSE, 0);
+      else
+        gtk_box_pack_start (GTK_BOX (priv->main_vbox), priv->tab_bar, FALSE, FALSE, 0);
+    }
+    gtk_widget_show (priv->tab_bar);
+
+    g_signal_connect_after (priv->tab_bar, "button-press-event",
+                            G_CALLBACK (tab_bar_button_press_cb), window);
+    g_signal_connect (priv->tab_bar, "popup-menu",
+                      G_CALLBACK (tab_bar_popup_menu_cb), window);
+    {
+      GSettings *gs = terminal_app_get_global_settings (app);
+      g_signal_connect (gs, "changed::" TERMINAL_SETTING_TAB_POLICY_KEY,
+                        G_CALLBACK (tab_policy_changed_cb), window);
+      g_signal_connect (gs, "changed::" TERMINAL_SETTING_TAB_POSITION_KEY,
+                        G_CALLBACK (tab_position_changed_cb), window);
+      g_signal_connect (priv->tab_bar, "notify::visible",
+                        G_CALLBACK (tab_bar_visibility_changed_cb), window);
+    }
+  }
 
   /* We have to explicitly call this, since screen-changed is NOT
    * emitted for the toplevel the first time!
@@ -2401,6 +2395,23 @@ terminal_window_dispose (GObject *object)
     g_signal_handlers_disconnect_by_func (global_settings,
                                           (void*)enable_mnemonics_changed_cb,
                                           window);
+    g_signal_handlers_disconnect_by_func (global_settings,
+                                          (void*)tab_policy_changed_cb,
+                                          window);
+    g_signal_handlers_disconnect_by_func (global_settings,
+                                          (void*)tab_position_changed_cb,
+                                          window);
+    if (priv->tab_bar != nullptr) {
+      g_signal_handlers_disconnect_by_func (priv->tab_bar,
+                                            (void*)tab_bar_visibility_changed_cb,
+                                            window);
+      g_signal_handlers_disconnect_by_func (priv->tab_bar,
+                                            (void*)tab_bar_button_press_cb,
+                                            window);
+      g_signal_handlers_disconnect_by_func (priv->tab_bar,
+                                            (void*)tab_bar_popup_menu_cb,
+                                            window);
+    }
   }
 
   priv->disposed = TRUE;
@@ -2420,6 +2431,8 @@ terminal_window_dispose (GObject *object)
   }
 
   remove_popup_info (window);
+
+  priv->tab_bar = nullptr;
 
   if (priv->search_popover != nullptr)
     {
@@ -2474,9 +2487,10 @@ terminal_window_show (GtkWidget *widget)
    * showing the TerminalWindow, we can get here when the first page has been
    * added but not yet set current. By setting the page current, we get the
    * right size when we first show the window */
-  if (GTK_IS_NOTEBOOK (priv->mdi_container) &&
-      gtk_notebook_get_current_page (GTK_NOTEBOOK (priv->mdi_container)) == -1)
-    gtk_notebook_set_current_page (GTK_NOTEBOOK (priv->mdi_container), 0);
+  if (hdy_tab_view_get_n_pages (terminal_notebook_get_tab_view (TERMINAL_NOTEBOOK (priv->mdi_container))) > 0 &&
+      hdy_tab_view_get_selected_page (terminal_notebook_get_tab_view (TERMINAL_NOTEBOOK (priv->mdi_container))) == nullptr)
+    hdy_tab_view_set_selected_page (terminal_notebook_get_tab_view (TERMINAL_NOTEBOOK (priv->mdi_container)),
+                                    hdy_tab_view_get_nth_page (terminal_notebook_get_tab_view (TERMINAL_NOTEBOOK (priv->mdi_container)), 0));
 
   if (priv->active_screen != nullptr)
     {
@@ -2798,43 +2812,73 @@ notebook_show_context_menu (TerminalWindow *window,
 }
 
 static gboolean
-notebook_button_press_cb (GtkWidget *widget,
-                          GdkEventButton *event,
-                          TerminalWindow *window)
+tab_bar_button_press_cb (GtkWidget *widget,
+                         GdkEventButton *event,
+                         TerminalWindow *window)
 {
-  GtkNotebook *notebook = GTK_NOTEBOOK (widget);
-  int tab_clicked;
-
   if (event->type != GDK_BUTTON_PRESS ||
       event->button != GDK_BUTTON_SECONDARY ||
       (event->state & gtk_accelerator_get_default_mod_mask ()) != 0)
     return FALSE;
 
-  tab_clicked = find_tab_num_at_pos (notebook, event->x_root, event->y_root);
-  if (tab_clicked < 0)
-    return FALSE;
-
-  /* switch to the page the mouse is over */
-  gtk_notebook_set_current_page (notebook, tab_clicked);
-
   notebook_show_context_menu (window, (GdkEvent*)event, event->button, event->time);
   return TRUE;
 }
 
-static gboolean
-notebook_popup_menu_cb (GtkWidget *widget,
-                        TerminalWindow *window)
+static void
+tab_bar_visibility_changed_cb (GtkWidget *widget,
+                               GParamSpec *pspec,
+                               TerminalWindow *window)
 {
   TerminalWindowPrivate *priv = window->priv;
-  GtkWidget *focus_widget;
+  (void) widget; (void) pspec;
+  if (priv == nullptr || priv->disposed)
+    return;
+  terminal_window_update_geometry (window);
+}
 
-  focus_widget = gtk_window_get_focus (GTK_WINDOW (window));
-  /* Only respond if the notebook is the actual focus */
-  if (focus_widget != GTK_WIDGET (priv->mdi_container))
-    return FALSE;
-
+static gboolean
+tab_bar_popup_menu_cb (GtkWidget *widget,
+                       TerminalWindow *window)
+{
+  (void) widget;
   notebook_show_context_menu (window, nullptr, 0, gtk_get_current_event_time ());
   return TRUE;
+}
+
+static void
+tab_policy_changed_cb (GSettings *settings,
+                       const char *key,
+                       TerminalWindow *window)
+{
+  TerminalWindowPrivate *priv = window->priv;
+  if (priv == nullptr || priv->disposed || priv->tab_bar == nullptr)
+    return;
+  int policy = g_settings_get_enum (settings, key);
+  hdy_tab_bar_set_autohide (HDY_TAB_BAR (priv->tab_bar), policy == 1);
+  gtk_widget_set_visible (priv->tab_bar, policy != 2);
+  terminal_window_update_geometry (window);
+}
+
+static void
+tab_position_changed_cb (GSettings *settings,
+                         const char *key,
+                         TerminalWindow *window)
+{
+  TerminalWindowPrivate *priv = window->priv;
+  if (priv == nullptr || priv->disposed || priv->tab_bar == nullptr)
+    return;
+  /* Only meaningful for non-headerbar windows; headerbar uses custom title. */
+  if (gtk_window_get_titlebar (GTK_WINDOW (window)) != nullptr)
+    return;
+  int position = g_settings_get_enum (settings, key);
+  gtk_widget_unparent (priv->tab_bar);
+  if (position == 3 /* bottom */)
+    gtk_box_pack_end (GTK_BOX (priv->main_vbox), priv->tab_bar, FALSE, FALSE, 0);
+  else
+    gtk_box_pack_start (GTK_BOX (priv->main_vbox), priv->tab_bar, FALSE, FALSE, 0);
+  gtk_widget_show (priv->tab_bar);
+  terminal_window_update_geometry (window);
 }
 
 static void
