@@ -1,0 +1,6 @@
+# Build directories
+/build/
+/build*/
+
+# Local tool / packaging artifacts
+/.3code/

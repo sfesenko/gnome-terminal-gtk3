@@ -1,0 +1,29 @@
+# Maintainer: local build
+# Local in-tree build: run `makepkg -f` from misc/ (or pass -p misc/PKGBUILD from repo root).
+
+pkgname=gnome-terminal
+pkgver=3.60.0
+pkgrel=1
+pkgdesc="The GNOME Terminal Emulator (GTK3, libhandy tab bar in headerbar)"
+arch=(x86_64)
+url="https://wiki.gnome.org/Apps/Terminal"
+license=(GPL-3.0-or-later GFDL-1.3-only)
+depends=(vte3 gtk3 libhandy gsettings-desktop-schemas dconf pcre2 util-linux-libs)
+makedepends=(meson glib2)
+provides=("${pkgname}=${pkgver}")
+conflicts=("${pkgname}")
+source=()
+options=(!emptydirs)
+
+build() {
+  local _srcdir="$startdir"
+  if [[ -f "$startdir/../meson.build" ]]; then
+    _srcdir="$startdir/.."
+  fi
+  arch-meson "$_srcdir" build -Ddocs=false -Dnautilus_extension=false -Dsearch_provider=false
+  meson compile -C build
+}
+
+package() {
+  meson install -C build --destdir "$pkgdir"
+}
