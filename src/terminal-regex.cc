@@ -38,8 +38,8 @@ get_match (const char *pattern, const char *string, GRegexMatchFlags match_flags
   g_regex_match (regex, string, match_flags, &match_info);
   match = g_match_info_fetch (match_info, 0);
 
-  g_free (regex);
-  g_free (match_info);
+  g_regex_unref (regex);
+  g_match_info_free (match_info);
   return match;
 }
 

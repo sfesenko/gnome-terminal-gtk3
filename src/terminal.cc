@@ -431,7 +431,7 @@ handle_options (TerminalOptions *options,
     terminal_options_ensure_window (options);
   }
 
-  const char *factory_unique_name = g_dbus_proxy_get_name_owner (G_DBUS_PROXY (factory));
+  gs_free char *factory_unique_name = g_dbus_proxy_get_name_owner (G_DBUS_PROXY (factory));
 
   for (GList *lw = options->initial_windows;  lw != nullptr; lw = lw->next)
     {
@@ -608,7 +608,7 @@ main (int argc, char **argv)
     return exit_code;
 
   if (options->print_environment) {
-    const char *name_owner = g_dbus_proxy_get_name_owner (G_DBUS_PROXY (factory));
+    gs_free char *name_owner = g_dbus_proxy_get_name_owner (G_DBUS_PROXY (factory));
     if (name_owner != nullptr)
       g_print ("%s=%s\n", TERMINAL_ENV_SERVICE_NAME, name_owner);
     else
