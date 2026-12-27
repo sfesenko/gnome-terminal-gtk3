@@ -1,0 +1,32 @@
+name: PKGBUILD
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pkgbuild:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - name: Install build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            git meson ninja glib2 gtk3 libhandy vte3 pcre2 \
+            gsettings-desktop-schemas gettext itstool \
+            libxslt desktop-file-utils appstream
+
+      - uses: actions/checkout@v7
+
+      - name: Build package
+        run: |
+          useradd -m -u 1000 builder
+          chown -R builder:builder "$GITHUB_WORKSPACE"
+          runuser -u builder -- bash -c 'cd "$GITHUB_WORKSPACE/misc" && makepkg --noconfirm --clean'
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pkgbuild
+          path: misc/*.pkg.tar.zst
