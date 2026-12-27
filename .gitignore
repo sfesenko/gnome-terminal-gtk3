@@ -4,3 +4,6 @@
 
 # Local tool / packaging artifacts
 /.3code/
+
+# Python
+__pycache__/

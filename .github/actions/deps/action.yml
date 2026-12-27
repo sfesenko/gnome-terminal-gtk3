@@ -1,0 +1,32 @@
+name: Build dependencies
+description: Install build dependencies and restore ccache
+
+runs:
+  using: composite
+  steps:
+    - name: Cache apt archives
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/apt-archives
+        key: apt-${{ runner.os }}-${{ hashFiles('.github/apt-packages.txt') }}
+        restore-keys: apt-${{ runner.os }}-
+
+    - name: Cache ccache
+      uses: actions/cache@v6
+      with:
+        path: ~/.cache/ccache
+        key: ccache-${{ runner.os }}-${{ github.sha }}
+        restore-keys: ccache-${{ runner.os }}-
+
+    - name: Install packages
+      shell: bash
+      run: |
+        mkdir -p ~/.cache/apt-archives/partial
+        sudo apt-get update
+        sudo apt-get \
+          -o Dir::Cache::archives="$HOME/.cache/apt-archives/" \
+          install -y --no-install-recommends \
+          $(cat .github/apt-packages.txt)
+        # apt leaves partial/ and lock in its cache owned by _apt; hand them
+        # back so actions/cache can archive the directory.
+        sudo chown -R "$(id -u):$(id -g)" "$HOME/.cache/apt-archives"

@@ -1,0 +1,117 @@
+name: CI
+
+on: [push, pull_request, workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/deps
+
+      - name: Configure
+        env:
+          CC: ccache gcc
+          CXX: ccache g++
+        run: |
+          meson setup _build \
+            --buildtype=debug \
+            --prefix=/usr \
+            -Ddocs=true \
+            -Dnautilus_extension=true \
+            -Dsearch_provider=true
+
+      - name: Build
+        run: ninja -C _build
+
+      - name: Test
+        run: meson test -C _build --print-errorlogs
+
+      - name: Validate gsettings schemas
+        run: glib-compile-schemas --strict --dry-run src
+
+      - name: Validate metainfo
+        run: |
+          appstreamcli validate --no-net \
+            _build/data/org.gnome.Terminal.metainfo.xml \
+            _build/data/org.gnome.Terminal.Nautilus.metainfo.xml
+
+      - name: Check dist tarball
+        run: meson dist -C _build --no-tests
+
+  sanitizers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/deps
+
+      - name: Configure
+        env:
+          CC: ccache gcc
+          CXX: ccache g++
+        run: |
+          meson setup _build \
+            --buildtype=debug \
+            --prefix=/usr \
+            -Ddocs=false \
+            -Db_sanitize=address,undefined
+
+      - name: Build
+        run: ninja -C _build
+
+      - name: Test
+        run: meson test -C _build --print-errorlogs
+
+  safe-c:
+    # Advisory: Safe C/C++ is an alpha static analyzer enforcing a strict
+    # memory-safe subset, so most of this codebase will be flagged. Findings
+    # are reported and exit 0; real setup/build/analyzer errors fail the job.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/deps
+
+      - name: Cache Safe C and Safe C++ release
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/safe-c/safe-c-linux-x86_64.tar.gz
+          key: safe-c-linux-x86_64-v0.5.31
+
+      - name: Install Safe C and Safe C++
+        run: |
+          mkdir -p ~/.cache/safe-c ~/safe-c
+          if [ ! -f ~/.cache/safe-c/safe-c-linux-x86_64.tar.gz ]; then
+            curl -fsSL -o ~/.cache/safe-c/safe-c-linux-x86_64.tar.gz \
+              https://github.com/safe-c-project/safe-c/releases/download/safe-c-v0.5.31/safe-c-linux-x86_64.tar.gz
+          fi
+          tar -xzf ~/.cache/safe-c/safe-c-linux-x86_64.tar.gz -C ~/safe-c
+          bindir="$(dirname "$(find ~/safe-c -type f -name safec++ | head -n1)")"
+          echo "$bindir" >> "$GITHUB_PATH"
+
+      - name: Configure
+        env:
+          CC: ccache gcc
+          CXX: ccache g++
+        run: |
+          meson setup _build \
+            --buildtype=debug \
+            --prefix=/usr \
+            -Ddocs=false
+
+      # Needed so generated headers (and sources, which the checker skips)
+      # exist before running the analyzer.
+      - name: Build
+        run: ninja -C _build
+
+      - name: Run Safe C / Safe C++ checks
+        run: python3 .github/scripts/safe-c-check.py _build/compile_commands.json | tee safe-c-report.txt
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: safe-c-report
+          path: safe-c-report.txt
